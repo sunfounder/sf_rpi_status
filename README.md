@@ -51,3 +51,43 @@ website:
 
 E-mail:
     service@sunfounder.com
+
+### Optional NVMe SMART health metrics
+
+The `get_nvme_health_metrics()` helper returns
+scalar SMART health metrics for detected NVMe
+controllers.
+
+It uses the optional `smartctl` executable with
+read-only JSON health and attribute queries.
+
+    from sf_rpi_status import get_nvme_health_metrics
+
+    metrics = get_nvme_health_metrics()
+
+Available metrics include temperature, SMART health,
+percentage used, spare capacity, critical warnings,
+power-on hours, power cycles, unsafe shutdowns,
+media errors, error log entries, controller busy time,
+temperature warning times and data read/write totals.
+
+Metric names are prefixed with the Linux NVMe
+controller name, for example `nvme0_media_errors`.
+
+Data totals are expressed in bytes, temperatures in
+degrees Celsius and controller busy and temperature
+warning times in minutes.
+
+NVMe data units are converted using 512,000 bytes
+per unit.
+
+Unavailable metrics are omitted. Missing tools,
+insufficient permissions and individual controller
+failures do not prevent normal library operation.
+
+The helper does not elevate privileges, modify device
+settings or initiate SMART self-tests.
+
+Callers should use a suitable polling interval and
+must not treat controller numbers as persistent
+hardware identifiers.
