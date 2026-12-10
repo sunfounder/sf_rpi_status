@@ -91,3 +91,32 @@ settings or initiate SMART self-tests.
 Callers should use a suitable polling interval and
 must not treat controller numbers as persistent
 hardware identifiers.
+
+#### Numeric precision and downstream consumers
+
+NVMe SMART counters may contain unsigned 128-bit
+integers. The collector preserves integer values
+without floating-point conversion, truncation,
+saturation or wrapping.
+
+Data read/write totals are converted from reported
+NVMe data units to bytes using integer arithmetic.
+
+Downstream consumers must account for their own
+numeric representation limits, including signed
+64-bit time-series database fields and JavaScript
+safe integers.
+
+Python JSON encoding preserves the integer values,
+but downstream JSON decoders may have more limited
+numeric precision.
+
+Unavailable values must not be interpreted as zero.
+
+A valid partial SMART payload can still provide
+useful metrics when some commands fail. Invocation
+and device-access failures are excluded.
+
+The collector operates using the privileges of
+the calling process and does not request additional
+permissions.
