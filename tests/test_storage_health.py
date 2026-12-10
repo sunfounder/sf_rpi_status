@@ -309,7 +309,7 @@ def test_read_only_command():
     ) as run:
         storage.get_nvme_health_metrics()
 
-    assert run.call_args.args[0] == [
+    assert run.call_args[0][0] == [
         "/usr/sbin/smartctl",
         "-H",
         "-A",
@@ -317,5 +317,5 @@ def test_read_only_command():
         "/dev/nvme0",
     ]
 
-    assert run.call_args.kwargs["timeout"] == 5
-    assert run.call_args.kwargs["check"] is False
+    assert run.call_args[1]["timeout"] == 5
+    assert run.call_args[1]["check"] is False
