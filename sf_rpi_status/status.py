@@ -211,17 +211,52 @@ def is_disk_mounted(disk):
     return False
 
 def get_disk_temperature(disk):
+    """Return disk temperature as a string, if available."""
+    import re
+
     try:
-        output = subprocess.check_output(['smartctl', '-a', disk])
-        lines = output.decode('utf-8').split('\n')
-        
-        for line in lines:
-            if 'Temperature_Celsius' in line:
-                temperature = line.split()[9]
-                return temperature
-    except subprocess.CalledProcessError as e:
-        # print(f"Error: {e}")
+        output = subprocess.check_output(
+            ['smartctl', '-a', disk],
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except subprocess.CalledProcessError as error:
+        # Invocation and device-access failures are fatal.
+        # Other SMART status bits may accompany valid data.
+        if error.returncode < 0 or error.returncode & 0x03:
+            return None
+
+        output = error.output
+
+        if not output:
+            return None
+
+    except (OSError, subprocess.SubprocessError):
         return None
+
+    try:
+        lines = output.decode('utf-8').splitlines()
+    except UnicodeError:
+        return None
+
+    # Native NVMe composite temperature.
+    for line in lines:
+        match = re.fullmatch(
+            r'\s*Temperature:\s+(-?\d+)\s+Celsius\s*',
+            line,
+        )
+        if match:
+            return match.group(1)
+
+    # Preserve the existing ATA SMART attribute format.
+    for line in lines:
+        parts = line.split()
+
+        if len(parts) > 9 and parts[1] == 'Temperature_Celsius':
+            if re.fullmatch(r'-?\d+', parts[9]):
+                return parts[9]
+
+    return None
 
 def get_disk_type(disk_path: str) -> str:
     disk = os.path.basename(disk_path)
