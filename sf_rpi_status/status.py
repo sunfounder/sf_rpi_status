@@ -181,24 +181,62 @@ def get_disks():
     return list(all_disks)
 
 def get_disk_total(disk):
-    from .utils import human2bytes
+    if not isinstance(disk, str) or not disk.strip():
+        raise ValueError("A valid disk device path is required")
 
-    if "/dev/" in disk:
-        disk = disk.split("/dev/")[1]
-    cmd = f"lsblk -o NAME,TYPE,SIZE -n -l"
-    result = subprocess.check_output(cmd, shell=True).decode().strip()
-    lines = result.split("\n")
-    total = None
-    for line in lines:
-        values = line.split()
-        name = values[0]
-        size = values[2]
-        if name == disk:
-            total = human2bytes(size)
-            break
-    else:
-        raise Exception(f"Failed to get disk total for {disk}")
-    return total
+    disk = os.path.realpath(disk)
+
+    if not os.path.exists(disk):
+        raise RuntimeError(f"Block device does not exist: {disk}")
+
+    try:
+        result = subprocess.check_output(
+            [
+                "lsblk",
+                "--bytes",
+                "--json",
+                "--nodeps",
+                "--output",
+                "PATH,SIZE,TYPE",
+                disk,
+            ],
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+        )
+
+        data = json.loads(result)
+
+        devices = data.get("blockdevices", [])
+
+        if not devices:
+            raise RuntimeError(f"No block device information returned for {disk}")
+
+        device = devices[0]
+
+        size = device.get("size")
+
+        if size is None:
+            raise RuntimeError(f"Device size unavailable for {disk}")
+
+        size = int(size)
+
+        if size <= 0:
+            raise RuntimeError(f"Invalid device size for {disk}: {size}")
+
+        return size
+
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"Timed out while retrieving disk information for {disk}") from error
+
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(
+            f"lsblk failed to retrieve disk information for {disk}: "
+            f"{error.stderr.strip() if error.stderr else 'Unknown error'}"
+        ) from error
+
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        raise RuntimeError(f"Failed to parse disk information for {disk}: {error}") from error
 
 def is_disk_mounted(disk):
     from psutil import disk_partitions
@@ -259,7 +297,7 @@ def get_disk_temperature(disk):
     return None
 
 def get_disk_type(disk_path: str) -> str:
-    disk = os.path.basename(disk_path)
+    disk = os.path.basename(os.path.realpath(disk_path))
     sys_block_path = f'/sys/class/block/{disk}'
 
     if disk.startswith('nvme'):
@@ -271,14 +309,17 @@ def get_disk_type(disk_path: str) -> str:
     elif disk.startswith('md'):
         return 'raid'
 
+    elif disk.startswith('dm-'):
+        return 'device-mapper'
+
     elif disk.startswith('sd'):
         bus_path = f'{sys_block_path}/device/../../../bus'
+
         if os.path.exists(bus_path):
             bus_type = os.path.basename(os.path.realpath(bus_path))
+
             if bus_type == 'usb':
                 return 'usb'
-            else:
-                return 'hd'
         else:
             return 'hd'
 
