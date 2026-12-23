@@ -204,8 +204,11 @@ def is_disk_mounted(disk):
     from psutil import disk_partitions
     partitions = disk_partitions(all=False)
 
+    disk_path = os.path.realpath(disk)
     for partition in partitions:
-        if disk in partition.device:
+        # Compare resolved paths as well: a device-mapper disk is listed by
+        # psutil under its mapper name (/dev/mapper/root -> /dev/dm-0).
+        if os.path.realpath(partition.device) == disk_path or disk in partition.device:
             return True
 
     return False
@@ -287,66 +290,77 @@ def get_disks_info(disks=None, temperature=False):
     if disks is None:
         disks = get_disks()  # 假设这个函数依然返回 ['/dev/mmcblk0', '/dev/nvme0n1'] 等
 
-    # 1. 预先通过 lsblk 抓取所有物理磁盘的挂载信息和空间数据
-    # -b: 字节单位, -J: JSON, -a: 显示所有, -o: 关键字段
-    # 排除主设备号为 7 的 loop 设备
+    # 1. lsblk 的树形输出：每个节点带内核名(kname)、挂载点与文件系统容量
+    # -b: 字节单位, -J: JSON；排除主设备号为 7 的 loop 设备
+    # kname 用来对齐磁盘（dm 设备的 name 是 mapper 名 "root"，kname 才是 "dm-0"）
+    def _flatten(devs, nodes):
+        for d in devs:
+            key = d.get('kname') or d.get('name')
+            if key:
+                nodes[key] = d
+            _flatten(d.get('children') or [], nodes)
+
+    lsblk_nodes = {}
     try:
-        lsblk_cmd = ["lsblk", "-b", "-J", "-e", "7", "-o", "NAME,MOUNTPOINT,FSSIZE,FSUSED"]
+        lsblk_cmd = ["lsblk", "-b", "-J", "-e", "7", "-o", "NAME,KNAME,MOUNTPOINT,FSSIZE,FSUSED"]
         lsblk_data = json.loads(subprocess.check_output(lsblk_cmd).decode())
-        
-        # 将 lsblk 的树状结构扁平化，方便查找
-        lsblk_flat = {}
-        def flatten(devs):
-            for d in devs:
-                # 记录每一个设备名对应的空间信息
-                # 这里的 d['name'] 可能是 'nvme0n1p1'，我们需要匹配父级名称
-                lsblk_flat[d['name']] = d
-                if 'children' in d:
-                    flatten(d['children'])
-        
-        flatten(lsblk_data.get('blockdevices', []))
+        _flatten(lsblk_data.get('blockdevices', []), lsblk_nodes)
     except Exception as e:
         print(f"lsblk error: {e}")
-        lsblk_flat = {}
+
+    def _mounted_usage(node):
+        """Sum fssize / fsused of every mounted filesystem below node.
+
+        The tree decides what belongs to a disk, not the device name. A
+        filesystem mounted through device-mapper (LUKS / LVM: /dev/dm-0,
+        lsblk name "root") is a child of the partition it lives on, so
+        name-prefix matching missed it and only the remaining partitions
+        of the disk were reported.
+        """
+        total = used = 0
+        stack = [node]
+        while stack:
+            n = stack.pop()
+            if n.get('mountpoint') and n.get('fssize'):
+                total += int(n['fssize'])
+                used += int(n.get('fsused') or 0)
+            stack.extend(n.get('children') or [])
+        return total, used
 
     # 2. 遍历你传入的磁盘列表
     for disk in disks:
-        # 提取设备名，如把 /dev/nvme0n1 变成 nvme0n1
+        # 提取设备名，如把 /dev/nvme0n1 变成 nvme0n1、/dev/dm-0 -> dm-0
         disk_name = disk.split('/')[-1]
-        
+
         mounted = is_disk_mounted(disk)
-        disk_type = get_disk_type(disk) 
-        
+        disk_type = get_disk_type(disk)
+
         try:
             total = 0
             used = 0
             free = 0
             percent = 0.0
             temp_val = None
-            
+
             if temperature:
                 try:
                     temp_val = get_disk_temperature(disk)
                 except Exception as e:
                     temp_val = None
 
-            if not mounted:
-                total = get_disk_total(disk)
-            else:
-                # 3. 匹配该磁盘下的所有挂载点
-                # 我们在 lsblk_flat 中寻找名字包含 disk_name 的项（匹配分区）
-                for name, info in lsblk_flat.items():
-                    # 匹配逻辑：如果是 nvme0n1，则匹配 nvme0n1 本身或其分区 nvme0n1p1
-                    if (disk_name == name or name.startswith(disk_name)) and info.get('mountpoint'):
-                        if info.get('fssize'):
-                            total += int(info['fssize'])
-                            used += int(info['fsused'])
-                            free += int(info['fssize']) - int(info['fsused'])
+            node = lsblk_nodes.get(disk_name)
+            if node is not None:
+                total, used = _mounted_usage(node)
 
-                if total == 0:
-                    continue
-                
+            if total:
+                # 3. 该磁盘下有已挂载的文件系统（含经 device-mapper 的）
+                free = total - used
                 percent = round((used / total * 100), 2)
+            elif mounted:
+                # 已挂载但 lsblk 没给出任何 fssize：与以前一样跳过
+                continue
+            else:
+                total = get_disk_total(disk)
 
             # 保持你原始的 DiskInfo 构造格式
             disk_info[disk] = DiskInfo(
